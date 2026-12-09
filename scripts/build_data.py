@@ -461,9 +461,11 @@ def fetch_qfq_klines(
     支持当日缓存：同一天二次运行时秒级读取缓存
     """
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    now_vn_dt = dt.datetime.now(VN_TZ)
+    after_market_close = (now_vn_dt.hour > 14) or (now_vn_dt.hour == 14 and now_vn_dt.minute >= 10)
     cache_file = CACHE_DIR / f"klines_{trade_date or 'latest'}_{days}.json"
     cached: Dict[str, List[List[float]]] = {}
-    if trade_date and cache_file.exists():
+    if trade_date and after_market_close and cache_file.exists():
         try:
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
         except Exception:
@@ -501,7 +503,7 @@ def fetch_qfq_klines(
                 if bars:
                     cached[sym] = bars
 
-        if trade_date:
+        if trade_date and after_market_close:
             # 仅清理同周期旧日期缓存文件，避免占用磁盘且保留当日股票/ETF各自缓存
             for old in CACHE_DIR.glob(f"klines_*_{days}.json"):
                 if old != cache_file:
