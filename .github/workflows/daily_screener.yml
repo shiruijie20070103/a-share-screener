@@ -1,0 +1,68 @@
+name: Daily A-Share Screener & Pages Deploy
+
+on:
+  # 每周一至周五 UTC 12:00 自动运行 = 越南时间 (UTC+7) 晚上 19:00 = 北京时间 20:00
+  schedule:
+    - cron: '0 12 * * 1-5'
+  # 代码或配置更新推送时自动更新网页（不额外发邮件打扰）
+  push:
+    branches: [ main ]
+  # 支持在 GitHub 网页上一键手动触发测试
+  workflow_dispatch:
+    inputs:
+      send_email:
+        description: '是否同时发送测试邮件到 Gmail'
+        required: false
+        default: 'true'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-screener"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Fetch A-share data, screen stocks, export Excel & send Gmail
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          GMAIL_TO: ${{ secrets.GMAIL_TO }}
+          APP_WEB_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            python scripts/run_daily.py --send-mail --scheduled
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.send_email }}" = "true" ]; then
+            python scripts/run_daily.py --send-mail
+          else
+            python scripts/run_daily.py
+          fi
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload static site artifact (docs/)
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './docs'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

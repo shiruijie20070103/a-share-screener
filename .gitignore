@@ -1,0 +1,6 @@
+.cache/
+exports/
+__pycache__/
+*.pyc
+.env
+gmail_config.json
