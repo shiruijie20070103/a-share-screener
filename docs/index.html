@@ -2,6 +2,9 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="A股选股器" />
@@ -744,10 +747,8 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <!-- Load Precomputed Market Data (works both on file:// double-click and https:// GitHub Pages) -->
-  <script src="./data/market_data.js"></script>
   <script>
-    const DATA = window.MARKET_DATA || { meta: {}, stocks: [], sectors: [], etfs: [] };
+    let DATA = { meta: {}, stocks: [], sectors: [], etfs: [] };
 
     const POOL_CAPTIONS = {
       short: '⚡ 短线强势（00/60主板）：短期均线向上 + 当日明显放量 + 强度靠前（每晚19:00自动推送至 Gmail）',
@@ -1524,7 +1525,20 @@
       toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
     }
 
-    initApp();
+    // 动态附带时间戳加载数据，彻底杜绝手机/电脑浏览器缓存旧一天的数据（同时兼容本地 file:// 双击打开）
+    (function loadFreshMarketData() {
+      const s = document.createElement('script');
+      const bust = location.protocol === 'file:' ? '' : ('?t=' + Date.now());
+      s.src = './data/market_data.js' + bust;
+      s.onload = function () {
+        DATA = window.MARKET_DATA || { meta: {}, stocks: [], sectors: [], etfs: [] };
+        initApp();
+      };
+      s.onerror = function () {
+        initApp();
+      };
+      document.body.appendChild(s);
+    })();
   </script>
 </body>
 </html>

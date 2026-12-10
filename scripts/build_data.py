@@ -1123,6 +1123,16 @@ def build_all_market_data() -> Dict[str, Any]:
     json_path = DATA_DIR / "market_data.json"
     js_path = DATA_DIR / "market_data.js"
 
+    # 保留今日已发送邮件标记，防止多重定时触发时重复发信
+    prev_emailed_date = ""
+    if json_path.exists():
+        try:
+            old_meta = json.loads(json_path.read_text(encoding="utf-8")).get("meta", {})
+            prev_emailed_date = str(old_meta.get("lastEmailedDate", ""))
+        except Exception:
+            prev_emailed_date = ""
+    payload["meta"]["lastEmailedDate"] = prev_emailed_date
+
     json_str = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     json_path.write_text(json_str, encoding="utf-8")
     js_path.write_text(f"window.MARKET_DATA = {json_str};\n", encoding="utf-8")

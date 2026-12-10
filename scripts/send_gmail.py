@@ -13,6 +13,7 @@ import datetime as dt
 import json
 import os
 import smtplib
+import time
 from email.encoders import encode_base64
 from email.header import Header
 from email.mime.base import MIMEBase
@@ -24,7 +25,9 @@ from typing import Any, Dict, List, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 LOCAL_CFG_PATH = ROOT_DIR / "gmail_config.json"
+DATA_DIR = ROOT_DIR / "docs" / "data"
 CN_TZ = dt.timezone(dt.timedelta(hours=8))
+VN_TZ = dt.timezone(dt.timedelta(hours=7))
 
 
 def load_mail_credentials() -> Dict[str, str]:
@@ -207,6 +210,17 @@ def send_daily_gmail(
         if trade_date and trade_date != today_cn:
             print(f"[提示] 今日 ({today_cn}) 为 A 股休市日（最新交易日为 {trade_date}），跳过重复邮件推送。")
             return False
+        if payload.get("meta", {}).get("lastEmailedDate") == trade_date:
+            print(f"[提示] 交易日 {trade_date} 的每日邮件已发送过，跳过重复发送。")
+            return False
+        # 若避峰定时在 18:45~18:59 (越南时间) 提前跑完数据，精准等待至 19:00 整点发信
+        now_vn = dt.datetime.now(VN_TZ)
+        if now_vn.hour == 18 and now_vn.minute >= 40:
+            target_19 = now_vn.replace(hour=19, minute=0, second=0, microsecond=0)
+            wait_sec = (target_19 - now_vn).total_seconds()
+            if 0 < wait_sec <= 1200:
+                print(f"数据已就绪，等待 {int(wait_sec)} 秒至越南时间 19:00 准时发信...")
+                time.sleep(wait_sec)
 
     msg = MIMEMultipart()
     msg["From"] = formataddr((str(Header("A股主板选股器", "utf-8")), creds["user"]))
@@ -232,4 +246,15 @@ def send_daily_gmail(
         server.sendmail(creds["user"], [addr.strip() for addr in creds["to"].split(",") if addr.strip()], msg.as_string())
 
     print(f"Gmail 每日简报已成功发送至：{creds['to']}")
+
+    # 记录今日已发送，避免重复发信
+    if trade_date:
+        payload.setdefault("meta", {})["lastEmailedDate"] = trade_date
+        json_path = DATA_DIR / "market_data.json"
+        js_path = DATA_DIR / "market_data.js"
+        if DATA_DIR.exists():
+            json_str = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            json_path.write_text(json_str, encoding="utf-8")
+            js_path.write_text(f"window.MARKET_DATA = {json_str};\n", encoding="utf-8")
+
     return True
