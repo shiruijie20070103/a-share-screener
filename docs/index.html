@@ -524,11 +524,14 @@
       </div>
 
       <div class="top-actions">
+        <button class="btn" id="btn-live-refresh" onclick="triggerCloudRefresh()" title="立即唤醒云端重新抓取最新A股实时/收盘数据（约1分钟完成）">
+          <span id="refresh-icon">🔄</span><span id="refresh-text">立即更新</span>
+        </button>
         <button class="btn" onclick="toggleMenu('theme-menu')">
-          <span>🎨</span><span>背景配色</span>
+          <span>🎨</span><span class="desktop-only">背景配色</span>
         </button>
         <button class="btn" onclick="toggleMenu('export-menu')">
-          <span>📥</span><span>导出 Excel</span>
+          <span>📥</span><span class="desktop-only">导出 Excel</span>
         </button>
 
         <!-- Theme Menu -->
@@ -1523,6 +1526,121 @@
       el.classList.remove('hidden');
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+    }
+
+    const GH_OWNER = 'shiruijie20070103';
+    const GH_REPO = 'a-share-screener';
+    let isRefreshingCloud = false;
+
+    // 支持通过扫码 #bind=ghp_xxx 一次性免输绑定云端刷新权限（阅后即焚，不留存于网址栏或公开代码中）
+    (function checkUrlBindKey() {
+      if (location.hash && location.hash.startsWith('#bind=')) {
+        const key = decodeURIComponent(location.hash.slice(6)).trim();
+        if (key) {
+          localStorage.setItem('agy_gh_key', key);
+          history.replaceState(null, '', location.pathname + location.search);
+          setTimeout(() => showToast('✅ 已永久激活本设备的「一键立即更新」权限！'), 400);
+        }
+      }
+    })();
+
+    async function triggerCloudRefresh() {
+      if (isRefreshingCloud) {
+        showToast('云端正在抓取最新A股数据中，请稍候...');
+        return;
+      }
+      if (location.protocol === 'file:') {
+        showToast('本地离线页面请双击文件夹内的「更新今日A股数据.bat」，或打开在线网址使用一键云端更新');
+        return;
+      }
+
+      let token = (localStorage.getItem('agy_gh_key') || '').trim();
+      if (!token) {
+        const input = prompt('首次在此浏览器启用「立即更新」，请粘贴一次你的 GitHub 令牌（ghp_开头，仅保存在本机浏览器，以后永远不用再输）：');
+        if (!input || !input.trim()) return;
+        token = input.trim();
+        localStorage.setItem('agy_gh_key', token);
+      }
+
+      const btn = document.getElementById('btn-live-refresh');
+      const txt = document.getElementById('refresh-text');
+      const oldUpdated = (DATA.meta && DATA.meta.updatedAt) || '';
+
+      isRefreshingCloud = true;
+      btn.style.opacity = '0.85';
+      txt.textContent = '唤醒云端...';
+
+      const apiBase = `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}`;
+      const headers = {
+        'Authorization': `Bearer ${token}`,
+        'Accept': 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28'
+      };
+
+      try {
+        const resp = await fetch(`${apiBase}/actions/workflows/daily_screener.yml/dispatches`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            ref: 'main',
+            inputs: { send_email: 'false', scheduled_mode: 'false' }
+          })
+        });
+
+        if (resp.status === 401 || resp.status === 403) {
+          localStorage.removeItem('agy_gh_key');
+          isRefreshingCloud = false;
+          txt.textContent = '立即更新';
+          alert('GitHub 令牌无效或已过期，请重新点击「立即更新」输入有效令牌。');
+          return;
+        }
+        if (!resp.ok && resp.status !== 204) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+
+        showToast('🚀 已唤醒云端实时抓取3000+主板股最新数据，约需 60~80 秒，完成后自动刷新画面');
+        const startTs = Date.now();
+
+        const pollTimer = setInterval(async () => {
+          const sec = Math.round((Date.now() - startTs) / 1000);
+          txt.textContent = `更新中 ${sec}s`;
+
+          try {
+            // 检查静态站点最新 JSON 是否已生成新时间戳
+            const dataResp = await fetch(`./data/market_data.json?t=${Date.now()}`, { cache: 'no-store' });
+            if (dataResp.ok) {
+              const freshData = await dataResp.json();
+              if (freshData && freshData.meta && freshData.meta.updatedAt && freshData.meta.updatedAt !== oldUpdated) {
+                clearInterval(pollTimer);
+                DATA = freshData;
+                window.MARKET_DATA = freshData;
+                isRefreshingCloud = false;
+                btn.style.opacity = '1';
+                txt.textContent = '立即更新';
+                renderMarketHeader();
+                populateIndustryDropdown();
+                switchTab(activeTab);
+                showToast(`✅ 已同步最新行情！（${freshData.meta.updatedAt}）`);
+                return;
+              }
+            }
+          } catch (_) {}
+
+          if (sec > 165) {
+            clearInterval(pollTimer);
+            isRefreshingCloud = false;
+            btn.style.opacity = '1';
+            txt.textContent = '立即更新';
+            showToast('云端数据即将就绪，请几秒后手动下拉刷新页面查看');
+          }
+        }, 5000);
+
+      } catch (err) {
+        isRefreshingCloud = false;
+        btn.style.opacity = '1';
+        txt.textContent = '立即更新';
+        showToast('触发云端更新失败，请检查网络连接后重试');
+      }
     }
 
     // 动态附带时间戳加载数据，彻底杜绝手机/电脑浏览器缓存旧一天的数据（同时兼容本地 file:// 双击打开）

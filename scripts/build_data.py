@@ -1090,7 +1090,7 @@ def build_all_market_data() -> Dict[str, Any]:
             "tags": s["tags"],
         })
 
-    now_vn = dt.datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M")
+    now_vn = dt.datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M:%S")
     counts = {
         "short": sum(1 for s in compact_stocks if "short" in s["pools"]),
         "mid": sum(1 for s in compact_stocks if "mid" in s["pools"]),
