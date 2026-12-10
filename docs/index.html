@@ -1531,16 +1531,26 @@
     const GH_OWNER = 'shiruijie20070103';
     const GH_REPO = 'a-share-screener';
     let isRefreshingCloud = false;
+    let runtimeGhKey = '';
 
-    // 支持通过扫码 #bind=ghp_xxx 一次性免输绑定云端刷新权限（阅后即焚，不留存于网址栏或公开代码中）
+    // 支持通过扫码 ?b=... 或 #bind=... 免输绑定（兼容微信跳转浏览器、苹果无痕模式及“添加到主屏幕”）
     (function checkUrlBindKey() {
-      if (location.hash && location.hash.startsWith('#bind=')) {
-        const key = decodeURIComponent(location.hash.slice(6)).trim();
-        if (key) {
-          localStorage.setItem('agy_gh_key', key);
-          history.replaceState(null, '', location.pathname + location.search);
-          setTimeout(() => showToast('✅ 已永久激活本设备的「一键立即更新」权限！'), 400);
-        }
+      let key = '';
+      try {
+        const sp = new URLSearchParams(location.search);
+        if (sp.get('b')) key = sp.get('b').trim();
+      } catch (_) {}
+      if (!key && location.hash && location.hash.includes('bind=')) {
+        const m = location.hash.match(/bind=([^&]+)/);
+        if (m && m[1]) key = decodeURIComponent(m[1]).trim();
+      }
+      if (key) {
+        runtimeGhKey = key;
+        try { localStorage.setItem('agy_gh_key', key); } catch (_) {}
+        try { history.replaceState(null, '', location.pathname + '#bind=' + encodeURIComponent(key)); } catch (_) {}
+        setTimeout(() => showToast('✅ 已自动激活「🔄 立即更新」权限！直接点即可刷新'), 450);
+      } else {
+        try { runtimeGhKey = (localStorage.getItem('agy_gh_key') || '').trim(); } catch (_) {}
       }
     })();
 
@@ -1554,12 +1564,16 @@
         return;
       }
 
-      let token = (localStorage.getItem('agy_gh_key') || '').trim();
+      let token = runtimeGhKey;
+      if (!token) {
+        try { token = (localStorage.getItem('agy_gh_key') || '').trim(); } catch (_) {}
+      }
       if (!token) {
         const input = prompt('首次在此浏览器启用「立即更新」，请粘贴一次你的 GitHub 令牌（ghp_开头，仅保存在本机浏览器，以后永远不用再输）：');
         if (!input || !input.trim()) return;
         token = input.trim();
-        localStorage.setItem('agy_gh_key', token);
+        runtimeGhKey = token;
+        try { localStorage.setItem('agy_gh_key', token); } catch (_) {}
       }
 
       const btn = document.getElementById('btn-live-refresh');
