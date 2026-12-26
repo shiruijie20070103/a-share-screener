@@ -241,9 +241,21 @@ def send_daily_gmail(
         part.add_header("Content-Disposition", f'attachment; filename="{filename}"')
         msg.attach(part)
 
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=25) as server:
-        server.login(creds["user"], creds["password"])
-        server.sendmail(creds["user"], [addr.strip() for addr in creds["to"].split(",") if addr.strip()], msg.as_string())
+    # 邮件连接失败不应阻断已生成的行情快照与网页发布。
+    # 仅隔离 SMTP 网络/协议异常，不吞掉数据构建或快照写入错误。
+    accepted = False
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=25) as server:
+            server.login(creds["user"], creds["password"])
+            server.sendmail(creds["user"], [addr.strip() for addr in creds["to"].split(",") if addr.strip()], msg.as_string())
+            accepted = True
+    except (smtplib.SMTPException, OSError) as exc:
+        error_type = type(exc).__name__
+        if not accepted:
+            print(f"::warning title=Gmail delivery unconfirmed::{error_type}: 邮件发送未确认，不更新已发送日期；继续发布行情快照。", flush=True)
+            return False
+        # SMTP 已接收邮件，仅关闭连接出错；保留已发送标记，避免重复推送。
+        print(f"::warning title=Gmail connection close failed::{error_type}: SMTP 已接收邮件，关闭连接异常；保留已发送日期。", flush=True)
 
     print(f"Gmail 每日简报已成功发送至：{creds['to']}")
 
