@@ -52,7 +52,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Fetch A-share data, screen stocks, export Excel & optional Gmail
+      - name: Fetch A-share data, screen stocks & export Excel
+        run: python scripts/run_daily.py
+
+      - name: Send daily Gmail report (optional)
+        id: send_mail
+        continue-on-error: true
         env:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
@@ -60,15 +65,15 @@ jobs:
           APP_WEB_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
         run: |
           if [ "${{ github.event_name }}" = "schedule" ] && [ "${{ github.event.schedule }}" = "47 11 * * 1-5" ]; then
-            python scripts/run_daily.py --send-mail --scheduled
+            python scripts/send_gmail.py --scheduled
           elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.send_email }}" = "true" ]; then
             if [ "${{ inputs.scheduled_mode }}" = "true" ]; then
-              python scripts/run_daily.py --send-mail --scheduled
+              python scripts/send_gmail.py --scheduled
             else
-              python scripts/run_daily.py --send-mail
+              python scripts/send_gmail.py
             fi
           else
-            python scripts/run_daily.py
+            echo "Skip Gmail for this run."
           fi
 
       - name: Save updated data snapshot to repository
@@ -95,3 +100,9 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Verify Gmail step outcome
+        if: steps.send_mail.outcome == 'failure'
+        run: |
+          echo "::error::网页已成功更新，但 Gmail 邮件发送失败，请检查上一步 Send daily Gmail report 日志。"
+          exit 1

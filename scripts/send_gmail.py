@@ -9,16 +9,14 @@ Gmail 每日选股推送模块（每晚越南时间 19:00 自动触发）
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import json
 import os
 import smtplib
+import ssl
 import time
-from email.encoders import encode_base64
-from email.header import Header
-from email.mime.base import MIMEBase
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
+from email.message import EmailMessage
 from email.utils import formataddr
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -170,7 +168,13 @@ def build_email_html(payload: Dict[str, Any], web_url: str = "") -> str:
         "mid",
     )
 
-    return f"""
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="margin:0;padding:0;background:#f8fafc;">
     <div style="max-width:680px;margin:0 auto;padding:16px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;color:#0f172a;">
       <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
         <h2 style="margin:0 0 6px;font-size:18px;">A股主板每日选股简报（{meta['tradeDate']}）</h2>
@@ -191,7 +195,53 @@ def build_email_html(payload: Dict[str, Any], web_url: str = "") -> str:
         完整名单（含高换手、热门板块、精选ETF与长线池）已附在邮件 Excel 附件中，或直接打开在线选股网页随时筛选。
       </p>
     </div>
+</body>
+</html>
     """
+
+
+def _deliver_via_gmail_smtp(
+    user: str,
+    password: str,
+    recipients: List[str],
+    msg: EmailMessage,
+) -> None:
+    """支持 465 SSL 与 587 STARTTLS 双端口自动切换与重试，避免云端偶发断连。"""
+    ssl_ctx = ssl.create_default_context()
+    attempts = [
+        ("SSL", 465),
+        ("STARTTLS", 587),
+        ("SSL", 465),
+    ]
+    last_exc: Optional[Exception] = None
+
+    for idx, (mode, port) in enumerate(attempts, start=1):
+        try:
+            if mode == "SSL":
+                with smtplib.SMTP_SSL("smtp.gmail.com", port, timeout=30, context=ssl_ctx) as server:
+                    server.ehlo()
+                    server.login(user, password)
+                    server.send_message(msg, from_addr=user, to_addrs=recipients)
+            else:
+                with smtplib.SMTP("smtp.gmail.com", port, timeout=30) as server:
+                    server.ehlo()
+                    server.starttls(context=ssl_ctx)
+                    server.ehlo()
+                    server.login(user, password)
+                    server.send_message(msg, from_addr=user, to_addrs=recipients)
+            return
+        except smtplib.SMTPAuthenticationError as exc:
+            raise RuntimeError(
+                "Gmail 登录认证失败（可能是 Google 账号修改过密码，导致 16 位应用专用密码失效，"
+                "请到 https://myaccount.google.com/apppasswords 重新生成并更新 GMAIL_APP_PASSWORD）。"
+            ) from exc
+        except (smtplib.SMTPException, OSError) as exc:
+            last_exc = exc
+            print(f"[警告] Gmail SMTP ({mode}:{port}) 第 {idx}/{len(attempts)} 次尝试失败: {exc}")
+            if idx < len(attempts):
+                time.sleep(3 * idx)
+
+    raise RuntimeError(f"Gmail 邮件多次重试后仍发送失败: {last_exc}") from last_exc
 
 
 def send_daily_gmail(
@@ -222,42 +272,36 @@ def send_daily_gmail(
                 print(f"数据已就绪，等待 {int(wait_sec)} 秒至越南时间 19:00 准时发信...")
                 time.sleep(wait_sec)
 
-    msg = MIMEMultipart()
-    msg["From"] = formataddr((str(Header("A股主板选股器", "utf-8")), creds["user"]))
-    msg["To"] = creds["to"]
-    msg["Subject"] = Header(
-        f"📊 A股主板选股 ({trade_date}) · 短线{payload['meta']['counts']['short']}只 / 中线{payload['meta']['counts']['mid']}只",
-        "utf-8",
+    recipients = [addr.strip() for addr in creds["to"].split(",") if addr.strip()]
+    msg = EmailMessage()
+    msg["From"] = formataddr(("A股主板选股器", creds["user"]))
+    msg["To"] = ", ".join(recipients)
+    msg["Subject"] = (
+        f"📊 A股主板选股 ({trade_date}) · "
+        f"短线{payload['meta']['counts']['short']}只 / 中线{payload['meta']['counts']['mid']}只"
     )
 
+    plain_fallback = (
+        f"A股主板每日选股简报（{trade_date}）\n"
+        f"短线 {payload['meta']['counts']['short']} 只 / 中线 {payload['meta']['counts']['mid']} 只。\n"
+        f"请使用支持 HTML 的邮件客户端查看详情，或打开在线选股器：{creds['web_url']}"
+    )
+    msg.set_content(plain_fallback, subtype="plain", charset="utf-8")
+
     html_body = build_email_html(payload, creds["web_url"])
-    msg.attach(MIMEText(html_body, "html", "utf-8"))
+    msg.add_alternative(html_body, subtype="html", charset="utf-8")
 
     if xlsx_path and xlsx_path.exists():
-        part = MIMEBase("application", "vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        part.set_payload(xlsx_path.read_bytes())
-        encode_base64(part)
-        filename = Header(xlsx_path.name, "utf-8").encode()
-        part.add_header("Content-Disposition", f'attachment; filename="{filename}"')
-        msg.attach(part)
+        msg.add_attachment(
+            xlsx_path.read_bytes(),
+            maintype="application",
+            subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            filename=xlsx_path.name,
+        )
 
-    # 邮件连接失败不应阻断已生成的行情快照与网页发布。
-    # 仅隔离 SMTP 网络/协议异常，不吞掉数据构建或快照写入错误。
-    accepted = False
-    try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=25) as server:
-            server.login(creds["user"], creds["password"])
-            server.sendmail(creds["user"], [addr.strip() for addr in creds["to"].split(",") if addr.strip()], msg.as_string())
-            accepted = True
-    except (smtplib.SMTPException, OSError) as exc:
-        error_type = type(exc).__name__
-        if not accepted:
-            print(f"::warning title=Gmail delivery unconfirmed::{error_type}: 邮件发送未确认，不更新已发送日期；继续发布行情快照。", flush=True)
-            return False
-        # SMTP 已接收邮件，仅关闭连接出错；保留已发送标记，避免重复推送。
-        print(f"::warning title=Gmail connection close failed::{error_type}: SMTP 已接收邮件，关闭连接异常；保留已发送日期。", flush=True)
+    _deliver_via_gmail_smtp(creds["user"], creds["password"], recipients, msg)
 
-    print(f"Gmail 每日简报已成功发送至：{creds['to']}")
+    print(f"Gmail 每日简报已成功发送至：{', '.join(recipients)}")
 
     # 记录今日已发送，避免重复发信
     if trade_date:
@@ -270,3 +314,29 @@ def send_daily_gmail(
             js_path.write_text(f"window.MARKET_DATA = {json_str};\n", encoding="utf-8")
 
     return True
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="单独发送今日 A 股主板选股 Gmail 简报")
+    parser.add_argument("--scheduled", action="store_true", help="定时任务模式：非交易日或当日已发则跳过")
+    args = parser.parse_args()
+
+    json_path = DATA_DIR / "market_data.json"
+    if not json_path.exists():
+        raise FileNotFoundError(f"未找到数据文件: {json_path}")
+
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    trade_date = payload.get("meta", {}).get("tradeDate", "").replace("-", "")
+    candidate_xlsx = ROOT_DIR / "exports" / f"A股主板选股_{trade_date}.xlsx"
+    if not candidate_xlsx.exists():
+        candidate_xlsx = ROOT_DIR / "docs" / "选股结果_最新.xlsx"
+
+    send_daily_gmail(
+        payload,
+        xlsx_path=candidate_xlsx if candidate_xlsx.exists() else None,
+        only_on_trading_day=args.scheduled,
+    )
+
+
+if __name__ == "__main__":
+    main()
